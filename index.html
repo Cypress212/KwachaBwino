@@ -390,6 +390,9 @@
       updateThemeColor();
     }
 
+    const balanceWaterCanvas = document.getElementById('balanceWaterCanvas');
+    const balanceWaterCtx = balanceWaterCanvas ? balanceWaterCanvas.getContext('2d') : null;
+    let currentTotalBalance = 0, waterLevel = 0, targetWaterLevel = 0, waterPhase = 0, lastWaterTime = 0, waterRaf = 0;
     let waveMode=WAVE_MODES.includes(safeGet(STORAGE_KEYS.waves,'drift'))?safeGet(STORAGE_KEYS.waves,'drift'):'drift';
     let tiltX=0,tiltY=0,targetTiltX=0,targetTiltY=0,waveRaf=0,orientationHandler=null,tiltTimeout=0,gotTiltReading=false;
     const waveCanvas=document.getElementById('waveCanvas');
@@ -445,9 +448,9 @@
       clearTimeout(scrollCooldownTimer);
       scrollCooldownTimer=setTimeout(()=>{
         scrollCooldownTimer=0;
-        if(!document.hidden&&!anyDialogOpen()&&waveMode!=='off'&&!reducedMotion()&&!waveRaf){
-          lastWaveTime=0;
-          waveRaf=requestAnimationFrame(drawWaves);
+        if(!document.hidden&&!anyDialogOpen()&&waveMode!=='off'&&!reducedMotion()){
+          if(!waveRaf){lastWaveTime=0;waveRaf=requestAnimationFrame(drawWaves);}
+          if(balanceWaterCanvas&&!waterRaf){lastWaterTime=0;waterRaf=requestAnimationFrame(drawBalanceWater);}
         }
       },120);
     },{passive:true});
@@ -490,6 +493,12 @@
       renderBand(cA,26,0.0055,1.1,h*0.78+shiftX*0.2,0);
       renderBand(cB,18,0.0085,-0.85,h*0.86-shiftX*0.15,1.8);
       waveRaf=requestAnimationFrame(drawWaves);
+      if(balanceWaterCanvas&&!waterRaf&&!document.hidden&&!anyDialogOpen()&&!isScrolling()){
+        resizeBalanceWaterCanvas();
+        balanceWaterCanvas.classList.add('active');
+        lastWaterTime=0;
+        waterRaf=requestAnimationFrame(drawBalanceWater);
+      }
     }
     document.addEventListener('visibilitychange',()=>{
       if(!document.hidden&&waveMode!=='off'&&!reducedMotion()&&!anyDialogOpen()&&!waveRaf){
@@ -784,7 +793,7 @@
     });
     document.getElementById('editForm').addEventListener('submit',saveEditedTransaction);
     document.getElementById('cancelEdit').addEventListener('click',()=>{editingTransaction=null;document.getElementById('editDialog').close()});
-    ['settingsDialog','balanceDialog','editDialog','confirmDialog'].forEach(id=>document.getElementById(id).addEventListener('close',()=>{if(id==='editDialog')editingTransaction=null;if(!anyDialogOpen()&&waveMode!=='off'&&!reducedMotion()&&!waveRaf){lastWaveTime=0;waveRaf=requestAnimationFrame(drawWaves)}}));
+    ['settingsDialog','balanceDialog','editDialog','confirmDialog'].forEach(id=>document.getElementById(id).addEventListener('close',()=>{if(id==='editDialog')editingTransaction=null;if(!anyDialogOpen()&&waveMode!=='off'&&!reducedMotion()){if(!waveRaf){lastWaveTime=0;waveRaf=requestAnimationFrame(drawWaves)}if(balanceWaterCanvas&&!waterRaf){lastWaterTime=0;waterRaf=requestAnimationFrame(drawBalanceWater)}}}));
     document.getElementById('toastAction').addEventListener('click',()=>{const fn=toastAction;toastAction=null;if(fn)fn()});
     document.getElementById('reloadUpdateBtn').addEventListener('click',()=>{
       if(!pendingWorker||!('serviceWorker'in navigator)){window.location.reload();return;}
@@ -847,15 +856,6 @@
     document.querySelectorAll('details.settings-group').forEach(d=>animateDetails(d,'.settings-panel'));
 
     
-    // Water effect inside Total balance card, scaled to account balance without changing card size
-    const balanceWaterCanvas = document.getElementById('balanceWaterCanvas');
-    const balanceWaterCtx = balanceWaterCanvas ? balanceWaterCanvas.getContext('2d') : null;
-    let currentTotalBalance = 0;
-    let waterLevel = 0;
-    let targetWaterLevel = 0;
-    let waterPhase = 0;
-    let lastWaterTime = 0;
-    let waterRaf = 0;
 
     function computeTargetWaterLevel(total) {
       const val = Number(total || 0);
