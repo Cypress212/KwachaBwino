@@ -158,9 +158,9 @@
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}#waveCanvas{display:none!important}}
     @media(max-width:800px){.app{padding:16px}.topbar{margin-bottom:18px}.brand p{display:none}.summary,.quick{grid-column:span 12}.summary{grid-template-columns:1.3fr 1fr 1fr}.summary-main{padding:18px}.summary-main strong{font-size:32px}.wallet-grid{grid-template-columns:repeat(3,1fr)}}
     @media(max-width:560px){.brand img{width:42px;height:42px}.brand h1{font-size:17px}.summary{grid-template-columns:1fr 1fr}.summary-main{grid-column:span 2}.metric{border-left:0;border-top:1px solid var(--line)}.metric:last-child{border-left:1px solid var(--line)}.wallet-grid{grid-template-columns:1fr}.wallet{min-height:104px}.form-row,.submit-row{grid-template-columns:1fr}.activity-heading{align-items:flex-start;flex-direction:column}.filters{width:100%;align-items:stretch}.filters select{width:100%}.date-range{display:grid;grid-template-columns:1fr 1fr}.date-range input{width:100%}.date-range .btn{grid-column:1/-1}.tx{grid-template-columns:36px minmax(0,1fr) auto 30px 30px;gap:5px}.tx-main span{max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.settings-content{padding:18px}.settings-header{margin:-18px -18px 6px;padding:15px 18px 12px}.setting-row{gap:8px}.setting-row select{width:168px;flex:none}}
-
-    .summary-main > *:not(.balance-waves) { position: relative; z-index: 1; }
-    .balance-waves {
+  
+    .summary-main > :not(.balance-water-canvas) { position: relative; z-index: 1; }
+    .balance-water-canvas {
       position: absolute;
       inset: 0;
       width: 100%;
@@ -168,9 +168,9 @@
       pointer-events: none;
       z-index: 0;
       opacity: 0;
-      transition: opacity .3s var(--ease-spring);
+      transition: opacity .35s var(--ease-spring);
     }
-    .balance-waves.active { opacity: 1; }
+    .balance-water-canvas.active { opacity: 1; }
 
   </style>
 </head>
@@ -192,7 +192,7 @@
     </header>
     <div class="grid">
       <section class="card summary" aria-label="Financial summary">
-        <div class="summary-main"><canvas id="balanceWaveCanvas" class="balance-waves" aria-hidden="true"></canvas><small>Total balance</small><strong id="totalBalance">MK 0</strong><span class="trend" id="balanceTrend">Across 3 wallets</span></div>
+        <div class="summary-main"><canvas id="balanceWaterCanvas" class="balance-water-canvas" aria-hidden="true"></canvas><small>Total balance</small><strong id="totalBalance">MK 0</strong><span class="trend" id="balanceTrend">Across 3 wallets</span></div>
         <div class="metric"><small id="incomePeriodLabel">This month in</small><strong id="monthIncome">MK 0</strong></div>
         <div class="metric"><small id="expensePeriodLabel">This month out</small><strong id="monthExpense">MK 0</strong></div>
       </section>
@@ -496,6 +496,7 @@
         lastWaveTime=0;
         waveRaf=requestAnimationFrame(drawWaves);
       }
+      if(!document.hidden&&waveMode!=='off'&&!reducedMotion()&&!anyDialogOpen()&&typeof waterRaf!=='undefined'&&!waterRaf){lastWaterTime=0;waterRaf=requestAnimationFrame(drawBalanceWater);}
     });
     async function applyWaveMode(mode,requestSensor=false){
       waveMode=WAVE_MODES.includes(mode)?mode:'drift';
@@ -504,6 +505,8 @@
       const status=document.getElementById('waveStatus');
       cancelAnimationFrame(waveRaf);waveRaf=0;
       if(waveMode==='off'){
+        if(balanceWaterCanvas){balanceWaterCanvas.classList.remove('active');}
+        if(waterRaf){cancelAnimationFrame(waterRaf);waterRaf=0;}
         stopOrientationListener();
         waveCanvas.classList.remove('active');
         status.textContent='Off';
@@ -561,6 +564,7 @@
         return `<div class="wallet${balance<0?' wallet-negative':''}"><div class="wallet-name"><span class="wallet-dot" aria-hidden="true">${mark}</span>${escapeHTML(name)}</div><strong>${formatMK(balance)}</strong>${balance<0?'<span class="balance-warning">Below zero</span>':''}<button class="wallet-edit" type="button" data-edit-wallet="${escapeHTML(name)}" aria-label="Set balance for ${escapeHTML(name)}">Set balance</button></div>`;
       }).join('');
       document.getElementById('totalBalance').textContent=formatMK(total);
+      if(typeof syncBalanceWaterLevel==='function')syncBalanceWaterLevel(total);
       document.getElementById('balanceTrend').textContent=`Across ${WALLETS.filter(n=>Number(walletBalances[n]||0)>0).length} active wallets`;
     }
     function selectedDateRange(){return {from:document.getElementById('dateFrom').value,to:document.getElementById('dateTo').value}}
@@ -749,7 +753,7 @@
     document.getElementById('waveSelect').addEventListener('change',e=>applyWaveMode(e.target.value,true));
     document.getElementById('projectWebsite').href=SITE_URL;
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(preferredTheme()==='system')applyTheme('system')});
-    window.addEventListener('resize',()=>{if(waveMode!=='off'&&!reducedMotion())resizeWaveCanvas()});
+    window.addEventListener('resize',()=>{if(waveMode!=='off'&&!reducedMotion()){resizeWaveCanvas();if(typeof resizeBalanceWaterCanvas==='function')resizeBalanceWaterCanvas();}});
     document.getElementById('exportBtn').addEventListener('click',exportCSV);
     document.getElementById('backupBtn').addEventListener('click',downloadBackup);
     document.getElementById('restoreBtn').addEventListener('click',()=>document.getElementById('restoreFile').click());
@@ -842,6 +846,102 @@
     document.querySelectorAll('details.wallets').forEach(d=>animateDetails(d,'.wallet-grid'));
     document.querySelectorAll('details.settings-group').forEach(d=>animateDetails(d,'.settings-panel'));
 
+    
+    // Water effect inside Total balance card, scaled to account balance without changing card size
+    const balanceWaterCanvas = document.getElementById('balanceWaterCanvas');
+    const balanceWaterCtx = balanceWaterCanvas ? balanceWaterCanvas.getContext('2d') : null;
+    let currentTotalBalance = 0;
+    let waterLevel = 0;
+    let targetWaterLevel = 0;
+    let waterPhase = 0;
+    let lastWaterTime = 0;
+    let waterRaf = 0;
+
+    function computeTargetWaterLevel(total) {
+      const val = Number(total || 0);
+      if (val <= 0) return 0;
+      // Smoothly map balance into 12%..88% of card height so both small and large MK totals are visible
+      const scaled = Math.log10(val + 100) / Math.log10(10000000);
+      return Math.max(0.12, Math.min(0.88, scaled));
+    }
+
+    function resizeBalanceWaterCanvas() {
+      if (!balanceWaterCanvas || !balanceWaterCtx) return;
+      const rect = balanceWaterCanvas.parentElement.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const w = Math.max(1, Math.floor(rect.width));
+      const h = Math.max(1, Math.floor(rect.height));
+      balanceWaterCanvas.width = Math.floor(w * dpr);
+      balanceWaterCanvas.height = Math.floor(h * dpr);
+      balanceWaterCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function drawBalanceWater(now) {
+      if (!balanceWaterCanvas || !balanceWaterCtx) return;
+      if (waveMode === 'off' || reducedMotion() || document.hidden || anyDialogOpen() || isScrolling()) {
+        waterRaf = 0;
+        lastWaterTime = 0;
+        return;
+      }
+      if (!lastWaterTime) lastWaterTime = now;
+      const dt = Math.min((now - lastWaterTime) / 1000, 0.05);
+      lastWaterTime = now;
+      waterPhase += dt * 1.4;
+
+      const lerp = 1 - Math.exp(-dt * 5);
+      waterLevel += (targetWaterLevel - waterLevel) * lerp;
+
+      const rect = balanceWaterCanvas.parentElement.getBoundingClientRect();
+      const w = rect.width;
+      const h = rect.height;
+      balanceWaterCtx.clearRect(0, 0, w, h);
+
+      if (waterLevel > 0.005) {
+        const baseY = h * (1 - waterLevel);
+        const shiftX = waveMode === 'tilt' ? tiltX * 12 : 0;
+        const shiftY = waveMode === 'tilt' ? tiltY * 6 : 0;
+        const isNegative = currentTotalBalance < 0;
+
+        const backColor = isNegative ? 'rgba(227,155,145,.18)' : 'rgba(255,255,255,.11)';
+        const frontColor = isNegative ? 'rgba(227,155,145,.28)' : 'rgba(255,255,255,.19)';
+
+        const drawSurface = (color, amp, freq, speed, yOffset, phaseOffset) => {
+          balanceWaterCtx.beginPath();
+          balanceWaterCtx.moveTo(0, h);
+          for (let x = 0; x <= w; x += 12) {
+            const y = baseY + yOffset + shiftY + Math.sin(x * freq + waterPhase * speed + phaseOffset) * amp;
+            balanceWaterCtx.lineTo(x, y);
+          }
+          balanceWaterCtx.lineTo(w, h);
+          balanceWaterCtx.closePath();
+          balanceWaterCtx.fillStyle = color;
+          balanceWaterCtx.fill();
+        };
+
+        drawSurface(backColor, 5, 0.032, -0.85, -4 + shiftX * 0.15, 1.4);
+        drawSurface(frontColor, 6.5, 0.044, 1.15, 0 - shiftX * 0.15, 0);
+      }
+
+      waterRaf = requestAnimationFrame(drawBalanceWater);
+    }
+
+    function syncBalanceWaterLevel(total) {
+      currentTotalBalance = Number(total || 0);
+      targetWaterLevel = currentTotalBalance < 0 ? 0.12 : computeTargetWaterLevel(currentTotalBalance);
+      if (!balanceWaterCanvas) return;
+      if (waveMode === 'off' || reducedMotion()) {
+        balanceWaterCanvas.classList.remove('active');
+        if (waterRaf) { cancelAnimationFrame(waterRaf); waterRaf = 0; }
+        return;
+      }
+      resizeBalanceWaterCanvas();
+      balanceWaterCanvas.classList.add('active');
+      if (!waterRaf && !document.hidden && !anyDialogOpen() && !isScrolling()) {
+        lastWaterTime = 0;
+        waterRaf = requestAnimationFrame(drawBalanceWater);
+      }
+    }
+
     applyPalette();applyTheme(preferredTheme());applyWaveMode(waveMode,false);render();
 
     if('serviceWorker'in navigator){
@@ -860,113 +960,6 @@
         });
       }).catch(()=>{});
     }
-
-    // Subtle water effect scoped strictly to the balance card (.summary-main)
-    const balanceWaveCanvas = document.getElementById('balanceWaveCanvas');
-    const balanceWaveCtx = balanceWaveCanvas ? balanceWaveCanvas.getContext('2d') : null;
-    let balanceWaveRaf = 0, lastBalanceWaveTime = 0, balanceWavePhase = 0;
-
-    function resizeBalanceWaveCanvas() {
-      if (!balanceWaveCanvas || !balanceWaveCtx) return;
-      const parent = balanceWaveCanvas.parentElement;
-      if (!parent) return;
-      const rect = parent.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      const w = Math.max(1, Math.floor(rect.width));
-      const h = Math.max(1, Math.floor(rect.height));
-      balanceWaveCanvas.width = Math.floor(w * dpr);
-      balanceWaveCanvas.height = Math.floor(h * dpr);
-      balanceWaveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    }
-
-    function drawBalanceWaves(now) {
-      if (!balanceWaveCanvas || !balanceWaveCtx) return;
-      if (waveMode === 'off' || reducedMotion() || document.hidden || anyDialogOpen() || isScrolling()) {
-        balanceWaveRaf = 0;
-        lastBalanceWaveTime = 0;
-        return;
-      }
-      if (!lastBalanceWaveTime) lastBalanceWaveTime = now;
-      const dt = Math.min((now - lastBalanceWaveTime) / 1000, 0.05);
-      lastBalanceWaveTime = now;
-      balanceWavePhase += dt * 0.7;
-
-      const w = balanceWaveCanvas.clientWidth || 320;
-      const h = balanceWaveCanvas.clientHeight || 224;
-      const t = balanceWavePhase;
-      const shiftX = waveMode === 'tilt' ? tiltX * 16 : 0;
-      const shiftY = waveMode === 'tilt' ? tiltY * 9 : 0;
-
-      balanceWaveCtx.clearRect(0, 0, w, h);
-
-      const drawLayer = (fill, amp, freq, speed, baseY, phase) => {
-        balanceWaveCtx.beginPath();
-        balanceWaveCtx.moveTo(0, h);
-        for (let x = 0; x <= w + 12; x += 12) {
-          const y = baseY + shiftY
-            + Math.sin(x * freq + t * speed + phase) * amp
-            + Math.cos(x * freq * 0.55 - t * speed * 0.65) * (amp * 0.4);
-          balanceWaveCtx.lineTo(x, y);
-        }
-        balanceWaveCtx.lineTo(w, h);
-        balanceWaveCtx.closePath();
-        balanceWaveCtx.fillStyle = fill;
-        balanceWaveCtx.fill();
-      };
-
-      drawLayer('rgba(255,255,255,.08)', 8, 0.022, 1.15, h * 0.74 + shiftX * 0.25, 0);
-      drawLayer('rgba(255,255,255,.05)', 6, 0.032, -0.9, h * 0.84 - shiftX * 0.2, 1.9);
-
-      balanceWaveRaf = requestAnimationFrame(drawBalanceWaves);
-    }
-
-    function syncBalanceWaveState() {
-      if (!balanceWaveCanvas) return;
-      cancelAnimationFrame(balanceWaveRaf);
-      balanceWaveRaf = 0;
-      lastBalanceWaveTime = 0;
-      if (waveMode === 'off' || reducedMotion()) {
-        balanceWaveCanvas.classList.remove('active');
-        if (balanceWaveCtx) balanceWaveCtx.clearRect(0, 0, balanceWaveCanvas.width, balanceWaveCanvas.height);
-        return;
-      }
-      resizeBalanceWaveCanvas();
-      balanceWaveCanvas.classList.add('active');
-      if (!document.hidden && !anyDialogOpen() && !isScrolling()) {
-        balanceWaveRaf = requestAnimationFrame(drawBalanceWaves);
-      }
-    }
-
-    const _origApplyWaveMode = applyWaveMode;
-    applyWaveMode = async function(mode, requestSensor = false) {
-      await _origApplyWaveMode(mode, requestSensor);
-      syncBalanceWaveState();
-    };
-
-    window.addEventListener('resize', () => {
-      if (waveMode !== 'off' && !reducedMotion()) resizeBalanceWaveCanvas();
-    });
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && waveMode !== 'off' && !reducedMotion() && !anyDialogOpen() && !balanceWaveRaf) {
-        lastBalanceWaveTime = 0;
-        balanceWaveRaf = requestAnimationFrame(drawBalanceWaves);
-      }
-    });
-    ['settingsDialog','balanceDialog','editDialog','confirmDialog'].forEach(id => {
-      const dlg = document.getElementById(id);
-      if (!dlg) return;
-      dlg.addEventListener('toggle', () => {
-        if (dlg.open) {
-          cancelAnimationFrame(balanceWaveRaf);
-          balanceWaveRaf = 0;
-        } else if (!anyDialogOpen() && waveMode !== 'off' && !reducedMotion() && !balanceWaveRaf) {
-          lastBalanceWaveTime = 0;
-          balanceWaveRaf = requestAnimationFrame(drawBalanceWaves);
-        }
-      });
-    });
-    syncBalanceWaveState();
-
-    </script>
+  </script>
 </body>
 </html>
