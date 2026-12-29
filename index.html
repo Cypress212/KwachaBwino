@@ -205,7 +205,8 @@
         <form id="txForm">
           <div class="form-row">
             <div class="field"><label for="txDesc">Description</label><input id="txDesc" type="text" maxlength="80" placeholder="e.g. Groceries" required /></div>
-          <div class="field"><label for="txAmt">Amount (MK)</label><input id="txAmt" type="number" min="0" step="1" placeholder="0" required /></div>          </div>
+            <div class="field"><label for="txAmt">Amount (MK)</label><input id="txAmt" type="number" min="0" step="1" placeholder="0" required /></div>
+          </div>
           <div class="submit-row">
             <select id="txWallet" aria-label="Wallet"><option value="Cash">Cash</option><option value="Airtel Money">Airtel Money</option><option value="Mpamba">Mpamba</option></select>
             <button class="btn btn-primary" type="submit">Add</button>
@@ -290,7 +291,7 @@
     <form id="balanceForm" class="balance-form">
       <h2 id="balanceDialogTitle">Set wallet balance</h2>
       <label for="balanceWallet">Wallet<select id="balanceWallet"><option value="Cash">Cash</option><option value="Airtel Money">Airtel Money</option><option value="Mpamba">Mpamba</option></select></label>
-      <label for="balanceAmount">Starting balance (MK)<input id="balanceAmount" type="number" min="0" step="any" required /></label>
+      <label for="balanceAmount">Starting balance (MK)<input id="balanceAmount" type="number" min="0" step="1" required /></label>
       <p>Enter the amount currently in this wallet. New transactions will increase or reduce this balance.</p>
       <div class="dialog-actions"><button id="cancelBalance" class="btn" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save balance</button></div>
     </form>
@@ -299,7 +300,7 @@
     <form id="editForm" class="balance-form">
       <h2 id="editDialogTitle">Edit transaction</h2>
       <label for="editDesc">Description<input id="editDesc" type="text" maxlength="80" required /></label>
-      <label for="editAmount">Amount (MK)<input id="editAmount" type="number" min="0" step="any" required /></label>
+      <label for="editAmount">Amount (MK)<input id="editAmount" type="number" min="0" step="1" required /></label>
       <label for="editDate">Date<input id="editDate" type="date" required /></label>
       <label for="editWallet">Wallet<select id="editWallet"><option value="Cash">Cash</option><option value="Airtel Money">Airtel Money</option><option value="Mpamba">Mpamba</option></select></label>
       <p>Changing the wallet or amount will update the affected wallet balances.</p>
@@ -389,6 +390,9 @@
       updateThemeColor();
     }
 
+    const balanceWaterCanvas = document.getElementById('balanceWaterCanvas');
+    const balanceWaterCtx = balanceWaterCanvas ? balanceWaterCanvas.getContext('2d') : null;
+    let currentTotalBalance = 0, waterLevel = 0, targetWaterLevel = 0, waterPhase = 0, lastWaterTime = 0, waterRaf = 0;
     let waveMode=WAVE_MODES.includes(safeGet(STORAGE_KEYS.waves,'drift'))?safeGet(STORAGE_KEYS.waves,'drift'):'drift';
     let tiltX=0,tiltY=0,targetTiltX=0,targetTiltY=0,waveRaf=0,orientationHandler=null,tiltTimeout=0,gotTiltReading=false;
     const waveCanvas=document.getElementById('waveCanvas');
@@ -632,7 +636,7 @@
       editingTransaction={id:normalizeId(tx.id),type};
       document.getElementById('editDesc').value=tx.desc||'';
       document.getElementById('editAmount').value=Number(tx.amt||0);
-      document.getElementById('editAmount').step='any';
+      document.getElementById('editAmount').step='1';
       document.getElementById('editDate').value=dateKey(Number(tx.timestamp)||Date.now());
       document.getElementById('editWallet').value=WALLETS.includes(tx.wallet)?tx.wallet:'Cash';
       document.getElementById('editDialog').showModal();
@@ -846,15 +850,6 @@
     document.querySelectorAll('details.settings-group').forEach(d=>animateDetails(d,'.settings-panel'));
 
     
-    // Water effect inside Total balance card, scaled to account balance without changing card size
-    const balanceWaterCanvas = document.getElementById('balanceWaterCanvas');
-    const balanceWaterCtx = balanceWaterCanvas ? balanceWaterCanvas.getContext('2d') : null;
-    let currentTotalBalance = 0;
-    let waterLevel = 0;
-    let targetWaterLevel = 0;
-    let waterPhase = 0;
-    let lastWaterTime = 0;
-    let waterRaf = 0;
 
     function computeTargetWaterLevel(total) {
       const val = Number(total || 0);
@@ -940,42 +935,12 @@
         waterRaf = requestAnimationFrame(drawBalanceWater);
       }
     }
-
-    
-    // Step by 100 only on mouse wheel or native spinner clicks; allow arbitrary manual typing
-    ['txAmt', 'balanceAmount', 'editAmount'].forEach((id) => {
-      const input = document.getElementById(id);
-      if (!input) return;
-      let pointerDownOnInput = false;
-      let lastValue = Number(input.value || 0);
-
-      const snapToHundred = (val, direction) => {
-        const current = Number.isFinite(val) ? val : 0;
-        if (direction > 0) {
-          return Math.floor(current / 100) * 100 + 100;
-        }
-        if (direction < 0) {
-          const snappedDown = Math.ceil(current / 100) * 100 - 100;
-          return Math.max(0, snappedDown);
-        }
-        return Math.max(0, Math.round(current / 100) * 100);
-      };
-
-      input.addEventListener('focus', () => {
-        lastValue = Number(input.value || 0);
-      });
-
-      input.addEventListener('pointerdown', () => {
-        pointerDownOnInput = true;
-        lastValue = Number(input.value || 0);
-      });
-
-      input.addEventListener('wheel', (e) => {
+          input.addEventListener('wheel', (e) => {
         if (document.activeElement !== input) return;
         e.preventDefault();
         const dir = e.deltaY < 0 ? 1 : -1;
         const current = Number(input.value || 0);
-        const next = snapToHundred(current, dir);
+        const next = (current, dir);
         input.value = String(next);
         lastValue = next;
         input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -986,7 +951,7 @@
         if (!Number.isFinite(current)) return;
         if (pointerDownOnInput && current !== lastValue) {
           const dir = current > lastValue ? 1 : -1;
-          const next = snapToHundred(lastValue, dir);
+          const next = (lastValue, dir);
           input.value = String(next);
         }
         lastValue = Number(input.value || 0);
