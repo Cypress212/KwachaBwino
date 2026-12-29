@@ -205,7 +205,7 @@
         <form id="txForm">
           <div class="form-row">
             <div class="field"><label for="txDesc">Description</label><input id="txDesc" type="text" maxlength="80" placeholder="e.g. Groceries" required /></div>
-            <div class="field"><label for="txAmt">Amount (MK, in 100s)</label><input id="txAmt" type="number" min="0" step="100" placeholder="0" required /></div>
+            <div class="field"><label for="txAmt">Amount (MK)</label><input id="txAmt" type="number" min="0" step="any" placeholder="0" required /></div>
           </div>
           <div class="submit-row">
             <select id="txWallet" aria-label="Wallet"><option value="Cash">Cash</option><option value="Airtel Money">Airtel Money</option><option value="Mpamba">Mpamba</option></select>
@@ -291,7 +291,7 @@
     <form id="balanceForm" class="balance-form">
       <h2 id="balanceDialogTitle">Set wallet balance</h2>
       <label for="balanceWallet">Wallet<select id="balanceWallet"><option value="Cash">Cash</option><option value="Airtel Money">Airtel Money</option><option value="Mpamba">Mpamba</option></select></label>
-      <label for="balanceAmount">Starting balance (MK, in 100s)<input id="balanceAmount" type="number" min="0" step="100" required /></label>
+      <label for="balanceAmount">Starting balance (MK)<input id="balanceAmount" type="number" min="0" step="any" required /></label>
       <p>Enter the amount currently in this wallet. New transactions will increase or reduce this balance.</p>
       <div class="dialog-actions"><button id="cancelBalance" class="btn" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save balance</button></div>
     </form>
@@ -300,7 +300,7 @@
     <form id="editForm" class="balance-form">
       <h2 id="editDialogTitle">Edit transaction</h2>
       <label for="editDesc">Description<input id="editDesc" type="text" maxlength="80" required /></label>
-      <label for="editAmount">Amount (MK, in 100s)<input id="editAmount" type="number" min="0" step="100" required /></label>
+      <label for="editAmount">Amount (MK)<input id="editAmount" type="number" min="0" step="any" required /></label>
       <label for="editDate">Date<input id="editDate" type="date" required /></label>
       <label for="editWallet">Wallet<select id="editWallet"><option value="Cash">Cash</option><option value="Airtel Money">Airtel Money</option><option value="Mpamba">Mpamba</option></select></label>
       <p>Changing the wallet or amount will update the affected wallet balances.</p>
@@ -633,7 +633,7 @@
       editingTransaction={id:normalizeId(tx.id),type};
       document.getElementById('editDesc').value=tx.desc||'';
       document.getElementById('editAmount').value=Number(tx.amt||0);
-      document.getElementById('editAmount').step=Number(tx.amt||0)%100===0?'100':'1';
+      document.getElementById('editAmount').step='any';
       document.getElementById('editDate').value=dateKey(Number(tx.timestamp)||Date.now());
       document.getElementById('editWallet').value=WALLETS.includes(tx.wallet)?tx.wallet:'Cash';
       document.getElementById('editDialog').showModal();
@@ -652,7 +652,7 @@
       const wallet=document.getElementById('editWallet').value;
       const date=document.getElementById('editDate').value;
       if(!desc||!Number.isFinite(amount)||amount<=0||!date){showToast('Enter a description, valid amount, and date');return}
-      if(amount%100!==0&&amount!==Number(oldTx.amt)){showToast('Enter an amount in multiples of MK 100');return}
+      
       const [year,month,day]=date.split('-').map(Number);
       const oldDate=new Date(Number(oldTx.timestamp)||Date.now());
       const timestamp=new Date(year,month-1,day,oldDate.getHours(),oldDate.getMinutes(),oldDate.getSeconds(),oldDate.getMilliseconds()).getTime();
@@ -779,7 +779,7 @@
     document.getElementById('balanceForm').addEventListener('submit',e=>{
       e.preventDefault();
       const wallet=document.getElementById('balanceWallet').value,amount=Number(document.getElementById('balanceAmount').value);
-      if(!Number.isFinite(amount)||amount<0||amount%100!==0){showToast('Enter a balance in multiples of MK 100');return}
+      if(!Number.isFinite(amount)||amount<0){showToast('Enter a valid balance');return}
       walletBalances[wallet]=amount;persistState();document.getElementById('balanceDialog').close();renderWallets();showToast('Wallet balance saved');
     });
     document.getElementById('editForm').addEventListener('submit',saveEditedTransaction);
@@ -798,7 +798,7 @@
       e.preventDefault();
       const desc=document.getElementById('txDesc').value.trim(),amount=Number(document.getElementById('txAmt').value),wallet=document.getElementById('txWallet').value;
       if(!desc||!Number.isFinite(amount)||amount<=0){showToast('Enter a description and valid amount');return}
-      if(amount%100!==0){showToast('Enter an amount in multiples of MK 100');return}
+      
       if(transactionType==='expense'&&amount>Number(walletBalances[wallet]||0)){
         const balance=Number(walletBalances[wallet]||0);
         if(!(await confirmModal(`This expense exceeds the ${wallet} balance by ${formatMK(amount-balance)} and will leave it at ${formatMK(balance-amount)}. Add it anyway?`)))return;
@@ -941,6 +941,64 @@
         waterRaf = requestAnimationFrame(drawBalanceWater);
       }
     }
+
+    
+    // Step by 100 only on mouse wheel or native spinner clicks; allow arbitrary manual typing
+    ['txAmt', 'balanceAmount', 'editAmount'].forEach((id) => {
+      const input = document.getElementById(id);
+      if (!input) return;
+      let pointerDownOnInput = false;
+      let lastValue = Number(input.value || 0);
+
+      const snapToHundred = (val, direction) => {
+        const current = Number.isFinite(val) ? val : 0;
+        if (direction > 0) {
+          return Math.floor(current / 100) * 100 + 100;
+        }
+        if (direction < 0) {
+          const snappedDown = Math.ceil(current / 100) * 100 - 100;
+          return Math.max(0, snappedDown);
+        }
+        return Math.max(0, Math.round(current / 100) * 100);
+      };
+
+      input.addEventListener('focus', () => {
+        lastValue = Number(input.value || 0);
+      });
+
+      input.addEventListener('pointerdown', () => {
+        pointerDownOnInput = true;
+        lastValue = Number(input.value || 0);
+      });
+
+      input.addEventListener('wheel', (e) => {
+        if (document.activeElement !== input) return;
+        e.preventDefault();
+        const dir = e.deltaY < 0 ? 1 : -1;
+        const current = Number(input.value || 0);
+        const next = snapToHundred(current, dir);
+        input.value = String(next);
+        lastValue = next;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }, { passive: false });
+
+      input.addEventListener('change', () => {
+        const current = Number(input.value || 0);
+        if (!Number.isFinite(current)) return;
+        if (pointerDownOnInput && current !== lastValue) {
+          const dir = current > lastValue ? 1 : -1;
+          const next = snapToHundred(lastValue, dir);
+          input.value = String(next);
+        }
+        lastValue = Number(input.value || 0);
+        pointerDownOnInput = false;
+      });
+
+      input.addEventListener('blur', () => {
+        pointerDownOnInput = false;
+        lastValue = Number(input.value || 0);
+      });
+    });
 
     applyPalette();applyTheme(preferredTheme());applyWaveMode(waveMode,false);render();
 
