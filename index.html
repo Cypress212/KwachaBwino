@@ -187,6 +187,7 @@
     .balance-water-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;opacity:0;transition:opacity .35s var(--ease-spring)}
     .balance-water-canvas.active{opacity:1}
   </style>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <div id="splashScreen" role="status" aria-live="polite" aria-label="Loading Kwacha Cuban">
@@ -388,6 +389,7 @@
       const okE=safeSet(STORAGE_KEYS.expenses,JSON.stringify(expenses));
       const okI=safeSet(STORAGE_KEYS.income,JSON.stringify(income));
       if(!okW||!okE||!okI)showToast('Storage limit reached — download a backup');
+      else scheduleSilentDriveBackup();
     }
 
     function confirmModal(message){
@@ -791,6 +793,230 @@
       persistState();editingTransaction=null;document.getElementById('editDialog').close();render();showToast('Transaction updated');
     }
 
+
+    const DRIVE_SYNC = {
+      clientId: 'YOUR_GOOGLE_OAUTH_WEB_CLIENT_ID.apps.googleusercontent.com',
+      scope: 'https://www.googleapis.com/auth/drive.appdata',
+      fileName: 'kwacha-cuban-backup.json',
+      storageKey: 'commander_v4_drive_meta',
+      accessToken: null,
+      tokenExpiresAt: 0,
+      tokenClient: null,
+      saveTimer: null,
+      inFlight: false
+    };
+    function getDriveMeta() {
+      const raw = safeGet(DRIVE_SYNC.storageKey, '');
+      if (!raw) return { fileId: null, modifiedTime: null, email: null, lastSyncedAt: null };
+      try {
+        const parsed = JSON.parse(raw);
+        return {
+          fileId: parsed.fileId || null,
+          modifiedTime: parsed.modifiedTime || null,
+          email: parsed.email || null,
+          lastSyncedAt: parsed.lastSyncedAt || null
+        };
+      } catch {
+        return { fileId: null, modifiedTime: null, email: null, lastSyncedAt: null };
+      }
+    }
+    function setDriveMeta(patch) {
+      const next = { ...getDriveMeta(), ...patch };
+      safeSet(DRIVE_SYNC.storageKey, JSON.stringify(next));
+      return next;
+    }
+    function hasValidDriveToken() {
+      return Boolean(DRIVE_SYNC.accessToken && Date.now() < DRIVE_SYNC.tokenExpiresAt - 15000);
+    }
+    function ensureDriveTokenClient() {
+      if (DRIVE_SYNC.tokenClient) return DRIVE_SYNC.tokenClient;
+      const gis = window.google && window.google.accounts && window.google.accounts.oauth2;
+      if (!gis) return null;
+      DRIVE_SYNC.tokenClient = gis.initTokenClient({
+        client_id: DRIVE_SYNC.clientId,
+        scope: DRIVE_SYNC.scope,
+        callback: () => {}
+      });
+      return DRIVE_SYNC.tokenClient;
+    }
+    function requestDriveToken({ interactive = false } = {}) {
+      return new Promise((resolve) => {
+        if (hasValidDriveToken()) return resolve(DRIVE_SYNC.accessToken);
+        const client = ensureDriveTokenClient();
+        if (!client) return resolve(null);
+        client.callback = (resp) => {
+          if (!resp || resp.error || !resp.access_token) {
+            resolve(null);
+            return;
+          }
+          DRIVE_SYNC.accessToken = resp.access_token;
+          DRIVE_SYNC.tokenExpiresAt = Date.now() + Number(resp.expires_in || 3600) * 1000;
+          resolve(DRIVE_SYNC.accessToken);
+        };
+        try {
+          client.requestAccessToken({ prompt: interactive ? 'consent' : '' });
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+    async function driveFetch(url, options = {}, { interactive = false } = {}) {
+      let token = await requestDriveToken({ interactive: false });
+      if (!token && interactive) token = await requestDriveToken({ interactive: true });
+      if (!token) {
+        const err = new Error('DRIVE_AUTH_REQUIRED');
+        err.code = 'DRIVE_AUTH_REQUIRED';
+        throw err;
+      }
+      const headers = new Headers(options.headers || {});
+      headers.set('Authorization', `Bearer ${token}`);
+      let res = await fetch(url, { ...options, headers });
+      if (res.status === 401) {
+        DRIVE_SYNC.accessToken = null;
+        DRIVE_SYNC.tokenExpiresAt = 0;
+        token = await requestDriveToken({ interactive });
+        if (!token) {
+          const err = new Error('DRIVE_AUTH_EXPIRED');
+          err.code = 'DRIVE_AUTH_EXPIRED';
+          throw err;
+        }
+        headers.set('Authorization', `Bearer ${token}`);
+        res = await fetch(url, { ...options, headers });
+      }
+      return res;
+    }
+    async function findDriveBackupFile({ interactive = false } = {}) {
+      const q = encodeURIComponent(`name='${DRIVE_SYNC.fileName}' and trashed=false`);
+      const url = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name,modifiedTime)&q=${q}`;
+      const res = await driveFetch(url, { method: 'GET' }, { interactive });
+      if (!res.ok) throw new Error(`DRIVE_LIST_FAILED_${res.status}`);
+      const data = await res.json();
+      const file = Array.isArray(data.files) && data.files[0] ? data.files[0] : null;
+      if (file) setDriveMeta({ fileId: file.id, modifiedTime: file.modifiedTime || null });
+      return file;
+    }
+    async function downloadDriveBackupContent(fileId, { interactive = false } = {}) {
+      const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
+      const res = await driveFetch(url, { method: 'GET' }, { interactive });
+      if (!res.ok) throw new Error(`DRIVE_DOWNLOAD_FAILED_${res.status}`);
+      return res.json();
+    }
+    function buildMultipartBody(metadata, payload) {
+      const boundary = `kwacha_${Date.now().toString(36)}`;
+      const body =
+        `--${boundary}\r\n` +
+        'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+        `${JSON.stringify(metadata)}\r\n` +
+        `--${boundary}\r\n` +
+        'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+        `${JSON.stringify(payload, null, 2)}\r\n` +
+        `--${boundary}--`;
+      return { boundary, body };
+    }
+    async function uploadDriveBackupPayload(payload, { interactive = false } = {}) {
+      const meta = getDriveMeta();
+      let fileId = meta.fileId;
+      if (!fileId) {
+        const existing = await findDriveBackupFile({ interactive });
+        fileId = existing ? existing.id : null;
+      }
+      let res;
+      if (fileId) {
+        const url = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media`;
+        res = await driveFetch(url, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+          body: JSON.stringify(payload, null, 2)
+        }, { interactive });
+      } else {
+        const { boundary, body } = buildMultipartBody(
+          { name: DRIVE_SYNC.fileName, parents: ['appDataFolder'] },
+          payload
+        );
+        const url = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime';
+        res = await driveFetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+          body
+        }, { interactive });
+      }
+      if (!res.ok) throw new Error(`DRIVE_UPLOAD_FAILED_${res.status}`);
+      const saved = await res.json();
+      return setDriveMeta({
+        fileId: saved.id || fileId,
+        modifiedTime: saved.modifiedTime || new Date().toISOString(),
+        lastSyncedAt: new Date().toISOString()
+      });
+    }
+    async function silentRestoreFromDrive({ interactive = false, force = false } = {}) {
+      if (!navigator.onLine) return { status: 'offline' };
+      const file = await findDriveBackupFile({ interactive });
+      if (!file) return { status: 'missing' };
+      const localMeta = getDriveMeta();
+      const remoteTime = Date.parse(file.modifiedTime || 0) || 0;
+      const localTime = Date.parse(localMeta.modifiedTime || 0) || 0;
+      if (!force && remoteTime && localTime && remoteTime <= localTime) {
+        return { status: 'up-to-date' };
+      }
+      const data = await downloadDriveBackupContent(file.id, { interactive });
+      if (!isValidBackup(data)) return { status: 'invalid' };
+      const prevW = safeGet(STORAGE_KEYS.wallets, null);
+      const prevE = safeGet(STORAGE_KEYS.expenses, null);
+      const prevI = safeGet(STORAGE_KEYS.income, null);
+      const ok =
+        safeSet(STORAGE_KEYS.wallets, JSON.stringify(data.walletBalances)) &&
+        safeSet(STORAGE_KEYS.expenses, JSON.stringify(data.expenses)) &&
+        safeSet(STORAGE_KEYS.income, JSON.stringify(data.income));
+      if (!ok) {
+        if (prevW !== null) safeSet(STORAGE_KEYS.wallets, prevW);
+        if (prevE !== null) safeSet(STORAGE_KEYS.expenses, prevE);
+        if (prevI !== null) safeSet(STORAGE_KEYS.income, prevI);
+        return { status: 'storage-error' };
+      }
+      walletBalances = data.walletBalances;
+      expenses = data.expenses;
+      income = data.income;
+      setDriveMeta({
+        fileId: file.id,
+        modifiedTime: file.modifiedTime || new Date().toISOString(),
+        lastSyncedAt: new Date().toISOString()
+      });
+      render();
+      return { status: 'restored' };
+    }
+    async function silentBackupToDrive({ interactive = false } = {}) {
+      if (!navigator.onLine || DRIVE_SYNC.inFlight) return { status: 'skipped' };
+      DRIVE_SYNC.inFlight = true;
+      try {
+        const payload = createBackup();
+        await uploadDriveBackupPayload(payload, { interactive });
+        return { status: 'backed-up' };
+      } catch (err) {
+        if (err && (err.code === 'DRIVE_AUTH_REQUIRED' || err.code === 'DRIVE_AUTH_EXPIRED')) {
+          return { status: 'auth-needed' };
+        }
+        return { status: 'error', error: err };
+      } finally {
+        DRIVE_SYNC.inFlight = false;
+      }
+    }
+    function scheduleSilentDriveBackup(delayMs = 2500) {
+      clearTimeout(DRIVE_SYNC.saveTimer);
+      DRIVE_SYNC.saveTimer = setTimeout(() => {
+        silentBackupToDrive({ interactive: false });
+      }, delayMs);
+    }
+    async function syncDriveProfileOnLaunch() {
+      const meta = getDriveMeta();
+      if (!meta.fileId && !meta.email) return;
+      try {
+        const result = await silentRestoreFromDrive({ interactive: false });
+        if (result.status === 'restored') {
+          showToast('Synced latest backup from Google Drive');
+        }
+      } catch {}
+    }
+
     function createBackup(){return {schemaVersion:1,exportedAt:new Date().toISOString(),walletBalances,expenses,income}}
     function isValidBackup(data){
       if(!data||typeof data!=='object'||data.schemaVersion!==1||!data.walletBalances||typeof data.walletBalances!=='object'||Array.isArray(data.walletBalances)||!Array.isArray(data.expenses)||!Array.isArray(data.income))return false;
@@ -857,7 +1083,8 @@
       const combined=[...expenses.map(tx=>({...tx,type:'Expense'})),...income.map(tx=>({...tx,type:'Income'}))].sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0));
       if(!combined.length){showToast('Nothing to export');return}
       const rows=['Description,Type,Wallet,Amount (MK),Date',...combined.map(tx=>[`"${String(tx.desc||'').replace(/"/g,'""')}"`,tx.type,`"${String(tx.wallet||'Cash').replace(/"/g,'""')}"`,Number(tx.amt||0),tx.timestamp?dateKey(tx.timestamp):''].join(','))];
-      const url=URL.createObjectURL(new Blob([rows.join('\n')],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');
+      const url=URL.createObjectURL(new Blob([rows.join('
+')],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');
       link.href=url;link.download=`kwacha-cuban-${dateKey(Date.now())}.csv`;document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);showToast('CSV exported');
     }
 
@@ -971,6 +1198,7 @@
     document.querySelectorAll('details.settings-group').forEach(d=>animateDetails(d,'.settings-panel'));
 
     applyPalette();applyTheme(preferredTheme());applyWaveMode(waveMode,false);render();
+    syncDriveProfileOnLaunch();
     splashTimer=setTimeout(dismissSplash,reducedMotion()?0:520);
     window.addEventListener('load',()=>setTimeout(dismissSplash,reducedMotion()?0:320),{once:true});
 
@@ -991,7 +1219,6 @@
       }).catch(()=>{});
     }
   </script>
-
   <script>
     setTimeout(function () {
       var s = document.getElementById('splashScreen');
