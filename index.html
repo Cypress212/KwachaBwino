@@ -187,7 +187,6 @@
     .balance-water-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;opacity:0;transition:opacity .35s var(--ease-spring)}
     .balance-water-canvas.active{opacity:1}
   </style>
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <div id="splashScreen" role="status" aria-live="polite" aria-label="Loading Kwacha Cuban">
@@ -228,12 +227,14 @@
           <button id="incomeTab" type="button">Income</button>
         </div>
         <form id="txForm">
-          <div class="form-row">
+          <div class="form-row" style="grid-template-columns:1fr 120px 128px">
             <div class="field"><label for="txDesc">Description</label><input id="txDesc" type="text" maxlength="80" placeholder="e.g. Groceries" required /></div>
+            <div class="field"><label for="txCategory">Category</label><select id="txCategory" aria-label="Category"><option value="General">General</option><option value="Bundles">Bundles</option><option value="Food">Food</option><option value="Transport">Transport</option><option value="Bills">Bills</option></select></div>
             <div class="field"><label for="txAmt">Amount (MK)</label><input id="txAmt" type="number" min="0" step="1" placeholder="0" required /></div>
           </div>
-          <div class="submit-row">
+          <div class="submit-row" style="grid-template-columns:1fr 118px 90px">
             <select id="txWallet" aria-label="Wallet"><option value="Cash">Cash</option><option value="Airtel Money">Airtel Money</option><option value="Mpamba">Mpamba</option></select>
+            <select id="txRepeat" aria-label="Repeat schedule"><option value="none">One-time</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select>
             <button class="btn btn-primary" type="submit">Add</button>
           </div>
         </form>
@@ -243,6 +244,8 @@
         <div class="section-heading activity-heading">
           <h2>Recent activity</h2>
           <div class="filters">
+            <input id="searchInput" type="search" placeholder="Search notes or category…" aria-label="Search transactions" style="width:185px;min-height:36px;font-size:12px" />
+            <select id="categoryFilter" aria-label="Filter by category"><option value="all">All categories</option><option value="General">General</option><option value="Bundles">Bundles</option><option value="Food">Food</option><option value="Transport">Transport</option><option value="Bills">Bills</option><option value="Adjustment">Adjustment</option></select>
             <select id="typeFilter" aria-label="Filter by transaction type"><option value="all">All activity</option><option value="expense">Expenses</option><option value="income">Income</option></select>
             <select id="walletFilter" aria-label="Filter by wallet"><option value="all">All wallets</option><option value="Cash">Cash</option><option value="Airtel Money">Airtel Money</option><option value="Mpamba">Mpamba</option></select>
             <div class="date-range" aria-label="Filter by date range">
@@ -295,7 +298,8 @@
           <div class="setting-row"><div class="setting-copy"><strong>Restore</strong><small>Replace current data from a backup</small></div><button id="restoreBtn" class="btn" type="button">Choose file</button></div>
           <input id="restoreFile" class="file-input" type="file" accept="application/json,.json" aria-label="Choose backup file" />
           <div class="setting-row"><div class="setting-copy"><strong>Export transactions</strong><small>Save a spreadsheet-friendly CSV</small></div><button id="exportBtn" class="btn" type="button">Export CSV</button></div>
-          <div class="setting-row"><div class="setting-copy"><strong>Google Drive sync</strong><small id="driveSyncStatus">Not linked · Hidden appDataFolder</small></div><button id="driveSyncBtn" class="btn" type="button">Connect</button></div>
+          <div class="setting-row"><div class="setting-copy"><strong>Backup health</strong><small id="backupHealthStatus">No backup recorded yet · Storage —</small></div><span id="recurringBadge" style="font-size:11px;font-weight:700;color:var(--muted)">0 rules</span></div>
+          <div id="recurringList" class="activity-list" style="margin-top:4px"></div><button id="driveSyncBtn" class="btn" type="button">Connect</button></div>
         </div>
       </details>
       <details class="settings-group">
@@ -322,6 +326,7 @@
       <h2 id="balanceDialogTitle">Set wallet balance</h2>
       <label for="balanceWallet">Wallet<select id="balanceWallet"><option value="Cash">Cash</option><option value="Airtel Money">Airtel Money</option><option value="Mpamba">Mpamba</option></select></label>
       <label for="balanceAmount">Starting balance (MK)<input id="balanceAmount" type="number" min="0" step="1" required /></label>
+      <label style="flex-direction:row;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font-size:12px;color:var(--text)"><input id="logAdjustment" type="checkbox" checked style="width:auto;min-height:auto" /> Log difference in Recent activity as a balance adjustment</label>
       <p>Enter the amount currently in this wallet. New transactions will increase or reduce this balance.</p>
       <div class="dialog-actions"><button id="cancelBalance" class="btn" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save balance</button></div>
     </form>
@@ -349,7 +354,8 @@
   </dialog>
 
   <script>
-    const STORAGE_KEYS={wallets:'commander_v4_wallets',expenses:'commander_v4_ledger',income:'commander_v4_income',theme:'commander_v4_theme',palette:'commander_v4_palette',waves:'commander_v4_waves'};
+    const STORAGE_KEYS={wallets:'commander_v4_wallets',expenses:'commander_v4_ledger',income:'commander_v4_income',recurring:'commander_v4_recurring',backupMeta:'commander_v4_backup_meta',theme:'commander_v4_theme',palette:'commander_v4_palette',waves:'commander_v4_waves'};
+    const CATEGORIES=['General','Bundles','Food','Transport','Bills','Adjustment'];
     const APP_VERSION='1.1.0';
     const SITE_URL='https://cypress212.github.io/KwachaCuban/';
     const PALETTES=['charcoal','teal','plum'];
@@ -365,6 +371,8 @@
     let walletBalances=parseStored(STORAGE_KEYS.wallets,{Cash:0,"Airtel Money":0,Mpamba:0});
     let expenses=parseStored(STORAGE_KEYS.expenses,[]);
     let income=parseStored(STORAGE_KEYS.income,[]);
+    let recurringRules=parseStored(STORAGE_KEYS.recurring,[]);
+    let backupMeta=parseStored(STORAGE_KEYS.backupMeta,{lastBackupAt:null});
     let transactionType='expense',deferredPrompt=null,toastTimer=null,toastAction=null,editingTransaction=null,serviceWorkerRegistration=null,pendingWorker=null,splashTimer=0;
 
     const escapeHTML=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));
@@ -390,7 +398,6 @@
       const okE=safeSet(STORAGE_KEYS.expenses,JSON.stringify(expenses));
       const okI=safeSet(STORAGE_KEYS.income,JSON.stringify(income));
       if(!okW||!okE||!okI)showToast('Storage limit reached — download a backup');
-      else scheduleSilentDriveBackup();
     }
 
     function confirmModal(message){
@@ -736,13 +743,19 @@
       const combined=[...expenses.map(tx=>({...tx,type:'expense'})),...income.map(tx=>({...tx,type:'income'}))].sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0));
       const list=document.getElementById('txList');
       if(invalidDateRange(range)){list.innerHTML='<div class="empty">Start date must be on or before end date.</div>';return}
-      const filtered=combined.filter(tx=>(type==='all'||tx.type===type)&&(wallet==='all'||tx.wallet===wallet)&&matchesDateRange(tx,range));
+      const q=(document.getElementById('searchInput').value||'').trim().toLowerCase();
+      const cat=document.getElementById('categoryFilter').value;
+      const filtered=combined.filter(tx=>{
+        const txCat=tx.category||'General';
+        const matchesQ=!q||String(tx.desc||'').toLowerCase().includes(q)||txCat.toLowerCase().includes(q)||String(tx.wallet||'').toLowerCase().includes(q);
+        return (type==='all'||tx.type===type)&&(wallet==='all'||tx.wallet===wallet)&&(cat==='all'||txCat===cat)&&matchesQ&&matchesDateRange(tx,range);
+      });
       if(!filtered.length){list.innerHTML='<div class="empty">No transactions match this view.</div>';return}
       list.innerHTML=filtered.slice(0,100).map(tx=>{
         const date=tx.timestamp?new Date(tx.timestamp).toLocaleDateString('en-GB',{day:'numeric',month:'short'}):'Today';
         const sign=tx.type==='income'?'+':'-';
         const safeId=escapeHTML(normalizeId(tx.id));
-        return `<div class="tx ${tx.type}" data-id="${safeId}" data-type="${tx.type}"><div class="tx-icon" aria-hidden="true">${tx.type==='income'?'↓':'↑'}</div><div class="tx-main"><strong>${escapeHTML(tx.desc||'Transaction')}</strong><span>${escapeHTML(tx.wallet||'Cash')} · ${date}</span></div><div class="tx-amount ${tx.type}">${sign}${formatMK(tx.amt)}</div><button class="edit-btn" type="button" data-action="edit" aria-label="Edit ${escapeHTML(tx.desc||'transaction')}">✎</button><button class="delete-btn" type="button" data-action="delete" aria-label="Delete ${escapeHTML(tx.desc||'transaction')}">×</button></div>`;
+        return `<div class="tx ${tx.type}" data-id="${safeId}" data-type="${tx.type}"><div class="tx-icon" aria-hidden="true">${tx.type==='income'?'↓':'↑'}</div><div class="tx-main"><strong>${escapeHTML(tx.desc||'Transaction')}</strong><span>${escapeHTML(tx.category||'General')} · ${escapeHTML(tx.wallet||'Cash')} · ${date}</span></div><div class="tx-amount ${tx.type}">${sign}${formatMK(tx.amt)}</div><button class="edit-btn" type="button" data-action="edit" aria-label="Edit ${escapeHTML(tx.desc||'transaction')}">✎</button><button class="delete-btn" type="button" data-action="delete" aria-label="Delete ${escapeHTML(tx.desc||'transaction')}">×</button></div>`;
       }).join('');
     }
     function render(){renderWallets();renderSummary();renderActivity()}
@@ -795,247 +808,37 @@
     }
 
 
-    const DRIVE_SYNC = {
-      clientId: 'YOUR_GOOGLE_OAUTH_WEB_CLIENT_ID.apps.googleusercontent.com',
-      scope: 'https://www.googleapis.com/auth/drive.appdata',
-      fileName: 'kwacha-cuban-backup.json',
-      storageKey: 'commander_v4_drive_meta',
-      accessToken: null,
-      tokenExpiresAt: 0,
-      tokenClient: null,
-      saveTimer: null,
-      inFlight: false
-    };
-    function getDriveMeta() {
-      const raw = safeGet(DRIVE_SYNC.storageKey, '');
-      if (!raw) return { fileId: null, modifiedTime: null, email: null, lastSyncedAt: null };
-      try {
-        const parsed = JSON.parse(raw);
-        return {
-          fileId: parsed.fileId || null,
-          modifiedTime: parsed.modifiedTime || null,
-          email: parsed.email || null,
-          lastSyncedAt: parsed.lastSyncedAt || null
-        };
-      } catch {
-        return { fileId: null, modifiedTime: null, email: null, lastSyncedAt: null };
-      }
-    }
-    function setDriveMeta(patch) {
-      const next = { ...getDriveMeta(), ...patch };
-      safeSet(DRIVE_SYNC.storageKey, JSON.stringify(next));
-      return next;
-    }
-    function hasValidDriveToken() {
-      return Boolean(DRIVE_SYNC.accessToken && Date.now() < DRIVE_SYNC.tokenExpiresAt - 15000);
-    }
-    function ensureDriveTokenClient() {
-      if (DRIVE_SYNC.tokenClient) return DRIVE_SYNC.tokenClient;
-      const gis = window.google && window.google.accounts && window.google.accounts.oauth2;
-      if (!gis) return null;
-      DRIVE_SYNC.tokenClient = gis.initTokenClient({
-        client_id: DRIVE_SYNC.clientId,
-        scope: DRIVE_SYNC.scope,
-        callback: () => {}
+    function estimateStorageKB(){
+      let bytes=0;
+      Object.values(STORAGE_KEYS).forEach(k=>{
+        const v=safeGet(k,'');
+        bytes+=(k.length+String(v).length)*2;
       });
-      return DRIVE_SYNC.tokenClient;
+      return (bytes/1024).toFixed(1);
     }
-    function requestDriveToken({ interactive = false } = {}) {
-      return new Promise((resolve) => {
-        if (hasValidDriveToken()) return resolve(DRIVE_SYNC.accessToken);
-        const client = ensureDriveTokenClient();
-        if (!client) return resolve(null);
-        client.callback = (resp) => {
-          if (!resp || resp.error || !resp.access_token) {
-            resolve(null);
-            return;
-          }
-          DRIVE_SYNC.accessToken = resp.access_token;
-          DRIVE_SYNC.tokenExpiresAt = Date.now() + Number(resp.expires_in || 3600) * 1000;
-          resolve(DRIVE_SYNC.accessToken);
-        };
-        try {
-          client.requestAccessToken({ prompt: interactive ? 'consent' : '' });
-        } catch {
-          resolve(null);
+    function renderBackupHealth(){
+      const el=document.getElementById('backupHealthStatus');
+      const badge=document.getElementById('recurringBadge');
+      const list=document.getElementById('recurringList');
+      if(badge)badge.textContent=`${recurringRules.length} rule${recurringRules.length===1?'':'s'}`;
+      if(el){
+        const kb=estimateStorageKB();
+        if(!backupMeta.lastBackupAt){
+          el.textContent=`No backup yet · Local storage ~${kb} KB`;
+        }else{
+          const ts=Date.parse(backupMeta.lastBackupAt)||0;
+          const days=ts?Math.floor((Date.now()-ts)/86400000):0;
+          const warn=days>=14?' · Backup is overdue':'';
+          el.textContent=`Last backup: ${dateKey(ts||Date.now())} · ~${kb} KB${warn}`;
         }
-      });
-    }
-    async function driveFetch(url, options = {}, { interactive = false } = {}) {
-      let token = await requestDriveToken({ interactive: false });
-      if (!token && interactive) token = await requestDriveToken({ interactive: true });
-      if (!token) {
-        const err = new Error('DRIVE_AUTH_REQUIRED');
-        err.code = 'DRIVE_AUTH_REQUIRED';
-        throw err;
       }
-      const headers = new Headers(options.headers || {});
-      headers.set('Authorization', `Bearer ${token}`);
-      let res = await fetch(url, { ...options, headers });
-      if (res.status === 401) {
-        DRIVE_SYNC.accessToken = null;
-        DRIVE_SYNC.tokenExpiresAt = 0;
-        token = await requestDriveToken({ interactive });
-        if (!token) {
-          const err = new Error('DRIVE_AUTH_EXPIRED');
-          err.code = 'DRIVE_AUTH_EXPIRED';
-          throw err;
+      if(list){
+        if(!recurringRules.length){
+          list.innerHTML='';
+        }else{
+          list.innerHTML=recurringRules.map((r,idx)=>`<div class="tx ${r.type}" style="padding:8px 0"><div class="tx-icon" aria-hidden="true">↻</div><div class="tx-main"><strong>${escapeHTML(r.desc)}</strong><span>${escapeHTML(r.cadence)} · ${escapeHTML(r.category||'General')} · ${escapeHTML(r.wallet)}</span></div><div class="tx-amount ${r.type}">${formatMK(r.amt)}</div><button class="edit-btn" type="button" data-run-rule="${idx}" title="Log now">▶</button><button class="delete-btn" type="button" data-del-rule="${idx}" title="Remove rule">×</button></div>`).join('');
         }
-        headers.set('Authorization', `Bearer ${token}`);
-        res = await fetch(url, { ...options, headers });
       }
-      return res;
-    }
-    async function findDriveBackupFile({ interactive = false } = {}) {
-      const q = encodeURIComponent(`name='${DRIVE_SYNC.fileName}' and trashed=false`);
-      const url = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name,modifiedTime)&q=${q}`;
-      const res = await driveFetch(url, { method: 'GET' }, { interactive });
-      if (!res.ok) throw new Error(`DRIVE_LIST_FAILED_${res.status}`);
-      const data = await res.json();
-      const file = Array.isArray(data.files) && data.files[0] ? data.files[0] : null;
-      if (file) setDriveMeta({ fileId: file.id, modifiedTime: file.modifiedTime || null });
-      return file;
-    }
-    async function downloadDriveBackupContent(fileId, { interactive = false } = {}) {
-      const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
-      const res = await driveFetch(url, { method: 'GET' }, { interactive });
-      if (!res.ok) throw new Error(`DRIVE_DOWNLOAD_FAILED_${res.status}`);
-      return res.json();
-    }
-    function buildMultipartBody(metadata, payload) {
-      const boundary = `kwacha_${Date.now().toString(36)}`;
-      const body =
-        `--${boundary}\r\n` +
-        'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
-        `${JSON.stringify(metadata)}\r\n` +
-        `--${boundary}\r\n` +
-        'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
-        `${JSON.stringify(payload, null, 2)}\r\n` +
-        `--${boundary}--`;
-      return { boundary, body };
-    }
-    async function uploadDriveBackupPayload(payload, { interactive = false } = {}) {
-      const meta = getDriveMeta();
-      let fileId = meta.fileId;
-      if (!fileId) {
-        const existing = await findDriveBackupFile({ interactive });
-        fileId = existing ? existing.id : null;
-      }
-      let res;
-      if (fileId) {
-        const url = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media`;
-        res = await driveFetch(url, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json; charset=UTF-8' },
-          body: JSON.stringify(payload, null, 2)
-        }, { interactive });
-      } else {
-        const { boundary, body } = buildMultipartBody(
-          { name: DRIVE_SYNC.fileName, parents: ['appDataFolder'] },
-          payload
-        );
-        const url = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime';
-        res = await driveFetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-          body
-        }, { interactive });
-      }
-      if (!res.ok) throw new Error(`DRIVE_UPLOAD_FAILED_${res.status}`);
-      const saved = await res.json();
-      return setDriveMeta({
-        fileId: saved.id || fileId,
-        modifiedTime: saved.modifiedTime || new Date().toISOString(),
-        lastSyncedAt: new Date().toISOString()
-      });
-    }
-    async function silentRestoreFromDrive({ interactive = false, force = false } = {}) {
-      if (!navigator.onLine) return { status: 'offline' };
-      const file = await findDriveBackupFile({ interactive });
-      if (!file) return { status: 'missing' };
-      const localMeta = getDriveMeta();
-      const remoteTime = Date.parse(file.modifiedTime || 0) || 0;
-      const localTime = Date.parse(localMeta.modifiedTime || 0) || 0;
-      if (!force && remoteTime && localTime && remoteTime <= localTime) {
-        return { status: 'up-to-date' };
-      }
-      const data = await downloadDriveBackupContent(file.id, { interactive });
-      if (!isValidBackup(data)) return { status: 'invalid' };
-      const prevW = safeGet(STORAGE_KEYS.wallets, null);
-      const prevE = safeGet(STORAGE_KEYS.expenses, null);
-      const prevI = safeGet(STORAGE_KEYS.income, null);
-      const ok =
-        safeSet(STORAGE_KEYS.wallets, JSON.stringify(data.walletBalances)) &&
-        safeSet(STORAGE_KEYS.expenses, JSON.stringify(data.expenses)) &&
-        safeSet(STORAGE_KEYS.income, JSON.stringify(data.income));
-      if (!ok) {
-        if (prevW !== null) safeSet(STORAGE_KEYS.wallets, prevW);
-        if (prevE !== null) safeSet(STORAGE_KEYS.expenses, prevE);
-        if (prevI !== null) safeSet(STORAGE_KEYS.income, prevI);
-        return { status: 'storage-error' };
-      }
-      walletBalances = data.walletBalances;
-      expenses = data.expenses;
-      income = data.income;
-      setDriveMeta({
-        fileId: file.id,
-        modifiedTime: file.modifiedTime || new Date().toISOString(),
-        lastSyncedAt: new Date().toISOString()
-      });
-      render();
-      return { status: 'restored' };
-    }
-    async function silentBackupToDrive({ interactive = false } = {}) {
-      if (!navigator.onLine || DRIVE_SYNC.inFlight) return { status: 'skipped' };
-      DRIVE_SYNC.inFlight = true;
-      try {
-        const payload = createBackup();
-        await uploadDriveBackupPayload(payload, { interactive });
-        return { status: 'backed-up' };
-      } catch (err) {
-        if (err && (err.code === 'DRIVE_AUTH_REQUIRED' || err.code === 'DRIVE_AUTH_EXPIRED')) {
-          return { status: 'auth-needed' };
-        }
-        return { status: 'error', error: err };
-      } finally {
-        DRIVE_SYNC.inFlight = false;
-      }
-    }
-    function scheduleSilentDriveBackup(delayMs = 2500) {
-      clearTimeout(DRIVE_SYNC.saveTimer);
-      DRIVE_SYNC.saveTimer = setTimeout(() => {
-        silentBackupToDrive({ interactive: false });
-      }, delayMs);
-    }
-    async function syncDriveProfileOnLaunch() {
-      const meta = getDriveMeta();
-      if (!meta.fileId && !meta.email) return;
-      try {
-        const result = await silentRestoreFromDrive({ interactive: false });
-        if (result.status === 'restored') {
-          showToast('Synced latest backup from Google Drive');
-        }
-      } catch {}
-    }
-
-
-    function updateDriveSyncUI(overrideText) {
-      const statusEl = document.getElementById('driveSyncStatus');
-      const btnEl = document.getElementById('driveSyncBtn');
-      if (!statusEl || !btnEl) return;
-      const meta = getDriveMeta();
-      if (overrideText) {
-        statusEl.textContent = overrideText;
-      } else if (meta.lastSyncedAt) {
-        const dt = new Date(meta.lastSyncedAt);
-        const label = Number.isFinite(dt.getTime()) ? dt.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Synced';
-        statusEl.textContent = `Synced ${label} · appDataFolder`;
-      } else if (meta.fileId || meta.email) {
-        statusEl.textContent = 'Linked · Ready to sync';
-      } else {
-        statusEl.textContent = 'Not linked · Hidden appDataFolder';
-      }
-      btnEl.textContent = (meta.fileId || meta.email) ? 'Sync now' : 'Connect';
     }
 
     function createBackup(){return {schemaVersion:1,exportedAt:new Date().toISOString(),walletBalances,expenses,income}}
@@ -1056,7 +859,7 @@
       link.href=url;link.download=`kwacha-cuban-backup-${dateKey(Date.now())}.json`;
       document.body.appendChild(link);link.click();link.remove();
       setTimeout(()=>URL.revokeObjectURL(url),1000);
-      showToast('Backup downloaded');
+      backupMeta={lastBackupAt:new Date().toISOString()};safeSet(STORAGE_KEYS.backupMeta,JSON.stringify(backupMeta));renderBackupHealth();showToast('Backup downloaded');
     }
     async function restoreBackup(file){
       if(file.size>10*1024*1024){showToast('Backup file is too large');return}
@@ -1103,7 +906,7 @@
     function exportCSV(){
       const combined=[...expenses.map(tx=>({...tx,type:'Expense'})),...income.map(tx=>({...tx,type:'Income'}))].sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0));
       if(!combined.length){showToast('Nothing to export');return}
-      const rows=['Description,Type,Wallet,Amount (MK),Date',...combined.map(tx=>[`"${String(tx.desc||'').replace(/"/g,'""')}"`,tx.type,`"${String(tx.wallet||'Cash').replace(/"/g,'""')}"`,Number(tx.amt||0),tx.timestamp?dateKey(tx.timestamp):''].join(','))];
+      const rows=['Description,Category,Type,Wallet,Amount (MK),Date',...combined.map(tx=>[`"${String(tx.desc||'').replace(/"/g,'""')}"`,`"${String(tx.category||'General').replace(/"/g,'""')}"`,tx.type,`"${String(tx.wallet||'Cash').replace(/"/g,'""')}"`,Number(tx.amt||0),tx.timestamp?dateKey(tx.timestamp):''].join(','))];
       const url=URL.createObjectURL(new Blob([rows.join('\n')],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');
       link.href=url;link.download=`kwacha-cuban-${dateKey(Date.now())}.csv`;document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);showToast('CSV exported');
     }
@@ -1124,34 +927,9 @@
     window.addEventListener('resize',()=>{if(waveMode!=='off'&&!reducedMotion()){resizeWaveCanvas();resizeBalanceWaterCanvas()}});
     document.getElementById('exportBtn').addEventListener('click',exportCSV);
     document.getElementById('backupBtn').addEventListener('click',downloadBackup);
-    document.getElementById('driveSyncBtn').addEventListener('click', async () => {
-      if (!navigator.onLine) {
-        showToast('You are offline');
-        updateDriveSyncUI('Offline · Connect when online');
-        return;
-      }
-      updateDriveSyncUI('Syncing with Google Drive…');
-      const restoreRes = await silentRestoreFromDrive({ interactive: true }).catch(() => ({ status: 'error' }));
-      if (restoreRes.status === 'restored') {
-        updateDriveSyncUI();
-        showToast('Restored newer backup from Google Drive');
-        return;
-      }
-      const backupRes = await silentBackupToDrive({ interactive: true });
-      if (backupRes.status === 'backed-up') {
-        updateDriveSyncUI();
-        showToast('Backed up to Google Drive');
-      } else if (backupRes.status === 'auth-needed') {
-        updateDriveSyncUI('Sign-in required · Check OAuth Client ID');
-        showToast('Google sign-in was cancelled or blocked');
-      } else {
-        updateDriveSyncUI('Sync failed · Try again');
-        showToast('Could not sync with Google Drive');
-      }
-    });
     document.getElementById('restoreBtn').addEventListener('click',()=>document.getElementById('restoreFile').click());
     document.getElementById('restoreFile').addEventListener('change',async e=>{const file=e.target.files[0];if(!file)return;try{await restoreBackup(file)}finally{e.target.value=''}});
-    ['typeFilter','walletFilter','dateFrom','dateTo'].forEach(id=>document.getElementById(id).addEventListener('change',()=>{renderSummary();renderActivity()}));
+    ['searchInput','categoryFilter','typeFilter','walletFilter','dateFrom','dateTo'].forEach(id=>document.getElementById(id).addEventListener(id==='searchInput'?'input':'change',()=>{renderSummary();renderActivity()}));
     document.getElementById('clearDates').addEventListener('click',()=>{document.getElementById('dateFrom').value='';document.getElementById('dateTo').value='';renderSummary();renderActivity()});
     document.getElementById('txList').addEventListener('click',e=>{
       const btn=e.target.closest('button[data-action]');
@@ -1173,7 +951,14 @@
       e.preventDefault();
       const wallet=document.getElementById('balanceWallet').value,amount=Number(document.getElementById('balanceAmount').value);
       if(!Number.isFinite(amount)||amount<0){showToast('Enter a valid balance');return}
-      walletBalances[wallet]=amount;persistState();document.getElementById('balanceDialog').close();renderWallets();showToast('Wallet balance saved');
+      const prevBal=Number(walletBalances[wallet]||0);
+      const diff=amount-prevBal;
+      walletBalances[wallet]=amount;
+      if(document.getElementById('logAdjustment').checked&&diff!==0){
+        const adjTx={id:makeId(),desc:`Balance adjustment (${wallet})`,amt:Math.abs(diff),wallet,category:'Adjustment',timestamp:Date.now()};
+        if(diff>0)income.unshift(adjTx);else expenses.unshift(adjTx);
+      }
+      persistState();document.getElementById('balanceDialog').close();render();showToast('Wallet balance saved');
     });
     document.getElementById('editForm').addEventListener('submit',saveEditedTransaction);
     document.getElementById('cancelEdit').addEventListener('click',()=>{editingTransaction=null;document.getElementById('editDialog').close()});
@@ -1201,7 +986,13 @@
         const balance=Number(walletBalances[wallet]||0);
         if(!(await confirmModal(`This expense exceeds the ${wallet} balance by ${formatMK(amount-balance)} and will leave it at ${formatMK(balance-amount)}. Add it anyway?`)))return;
       }
-      const tx={id:makeId(),desc,amt:amount,wallet,timestamp:Date.now()};
+      const category=document.getElementById('txCategory').value||'General';
+      const cadence=document.getElementById('txRepeat').value;
+      const tx={id:makeId(),desc,amt:amount,wallet,category,timestamp:Date.now()};
+      if(cadence!=='none'){
+        recurringRules.unshift({id:makeId(),desc,amt:amount,wallet,category,type:transactionType,cadence});
+        safeSet(STORAGE_KEYS.recurring,JSON.stringify(recurringRules));
+      }
       if(transactionType==='income'){income.unshift(tx);adjustWallet(wallet,amount);showToast('Income added')}
       else{expenses.unshift(tx);adjustWallet(wallet,-amount);showToast('Expense added')}
       persistState();e.target.reset();setTransactionType(transactionType);render();
@@ -1243,8 +1034,22 @@
     document.querySelectorAll('details.settings-group').forEach(d=>animateDetails(d,'.settings-panel'));
 
     applyPalette();applyTheme(preferredTheme());applyWaveMode(waveMode,false);render();
-    updateDriveSyncUI();
-    syncDriveProfileOnLaunch().then(() => updateDriveSyncUI());
+    renderBackupHealth();
+    document.getElementById('recurringList').addEventListener('click',e=>{
+      const runBtn=e.target.closest('[data-run-rule]');
+      const delBtn=e.target.closest('[data-del-rule]');
+      if(runBtn){
+        const r=recurringRules[Number(runBtn.dataset.runRule)];
+        if(!r)return;
+        const tx={id:makeId(),desc:r.desc,amt:r.amt,wallet:r.wallet,category:r.category||'General',timestamp:Date.now()};
+        if(r.type==='income'){income.unshift(tx);adjustWallet(r.wallet,r.amt);}else{expenses.unshift(tx);adjustWallet(r.wallet,-r.amt);}
+        persistState();render();renderBackupHealth();showToast('Logged recurring transaction');
+      }else if(delBtn){
+        recurringRules.splice(Number(delBtn.dataset.delRule),1);
+        safeSet(STORAGE_KEYS.recurring,JSON.stringify(recurringRules));
+        renderBackupHealth();showToast('Recurring rule removed');
+      }
+    });
     splashTimer=setTimeout(dismissSplash,reducedMotion()?0:520);
     window.addEventListener('load',()=>setTimeout(dismissSplash,reducedMotion()?0:320),{once:true});
 
