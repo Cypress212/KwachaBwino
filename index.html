@@ -991,6 +991,11 @@
         });
       }).catch(()=>{});
     }
+    <script>
+    setTimeout(function () {
+      var s = document.getElementById('splashScreen');
+      if (s) s.classList.add('is-hiding');
+    }, 1500);
   </script>
 </body>
 </html>
