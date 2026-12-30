@@ -295,6 +295,7 @@
           <div class="setting-row"><div class="setting-copy"><strong>Restore</strong><small>Replace current data from a backup</small></div><button id="restoreBtn" class="btn" type="button">Choose file</button></div>
           <input id="restoreFile" class="file-input" type="file" accept="application/json,.json" aria-label="Choose backup file" />
           <div class="setting-row"><div class="setting-copy"><strong>Export transactions</strong><small>Save a spreadsheet-friendly CSV</small></div><button id="exportBtn" class="btn" type="button">Export CSV</button></div>
+          <div class="setting-row"><div class="setting-copy"><strong>Google Drive sync</strong><small id="driveSyncStatus">Not linked · Hidden appDataFolder</small></div><button id="driveSyncBtn" class="btn" type="button">Connect</button></div>
         </div>
       </details>
       <details class="settings-group">
@@ -1017,6 +1018,26 @@
       } catch {}
     }
 
+
+    function updateDriveSyncUI(overrideText) {
+      const statusEl = document.getElementById('driveSyncStatus');
+      const btnEl = document.getElementById('driveSyncBtn');
+      if (!statusEl || !btnEl) return;
+      const meta = getDriveMeta();
+      if (overrideText) {
+        statusEl.textContent = overrideText;
+      } else if (meta.lastSyncedAt) {
+        const dt = new Date(meta.lastSyncedAt);
+        const label = Number.isFinite(dt.getTime()) ? dt.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Synced';
+        statusEl.textContent = `Synced ${label} · appDataFolder`;
+      } else if (meta.fileId || meta.email) {
+        statusEl.textContent = 'Linked · Ready to sync';
+      } else {
+        statusEl.textContent = 'Not linked · Hidden appDataFolder';
+      }
+      btnEl.textContent = (meta.fileId || meta.email) ? 'Sync now' : 'Connect';
+    }
+
     function createBackup(){return {schemaVersion:1,exportedAt:new Date().toISOString(),walletBalances,expenses,income}}
     function isValidBackup(data){
       if(!data||typeof data!=='object'||data.schemaVersion!==1||!data.walletBalances||typeof data.walletBalances!=='object'||Array.isArray(data.walletBalances)||!Array.isArray(data.expenses)||!Array.isArray(data.income))return false;
@@ -1050,7 +1071,7 @@
         if(prevI!==null)safeSet(STORAGE_KEYS.income,prevI);
         showToast('Restore failed: browser storage is unavailable');return;
       }
-      walletBalances=data.walletBalances;expenses=data.expenses;income=data.income;render();showToast('Backup restored');
+      walletBalances=data.walletBalances;expenses=data.expenses;income=data.income;persistState();render();showToast('Backup restored');
     }
     async function checkForUpdates(){
       const button=document.getElementById('checkUpdatesBtn'),status=document.getElementById('updateStatus');
@@ -1083,8 +1104,7 @@
       const combined=[...expenses.map(tx=>({...tx,type:'Expense'})),...income.map(tx=>({...tx,type:'Income'}))].sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0));
       if(!combined.length){showToast('Nothing to export');return}
       const rows=['Description,Type,Wallet,Amount (MK),Date',...combined.map(tx=>[`"${String(tx.desc||'').replace(/"/g,'""')}"`,tx.type,`"${String(tx.wallet||'Cash').replace(/"/g,'""')}"`,Number(tx.amt||0),tx.timestamp?dateKey(tx.timestamp):''].join(','))];
-      const url=URL.createObjectURL(new Blob([rows.join('
-')],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');
+      const url=URL.createObjectURL(new Blob([rows.join('\n')],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');
       link.href=url;link.download=`kwacha-cuban-${dateKey(Date.now())}.csv`;document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);showToast('CSV exported');
     }
 
@@ -1104,6 +1124,31 @@
     window.addEventListener('resize',()=>{if(waveMode!=='off'&&!reducedMotion()){resizeWaveCanvas();resizeBalanceWaterCanvas()}});
     document.getElementById('exportBtn').addEventListener('click',exportCSV);
     document.getElementById('backupBtn').addEventListener('click',downloadBackup);
+    document.getElementById('driveSyncBtn').addEventListener('click', async () => {
+      if (!navigator.onLine) {
+        showToast('You are offline');
+        updateDriveSyncUI('Offline · Connect when online');
+        return;
+      }
+      updateDriveSyncUI('Syncing with Google Drive…');
+      const restoreRes = await silentRestoreFromDrive({ interactive: true }).catch(() => ({ status: 'error' }));
+      if (restoreRes.status === 'restored') {
+        updateDriveSyncUI();
+        showToast('Restored newer backup from Google Drive');
+        return;
+      }
+      const backupRes = await silentBackupToDrive({ interactive: true });
+      if (backupRes.status === 'backed-up') {
+        updateDriveSyncUI();
+        showToast('Backed up to Google Drive');
+      } else if (backupRes.status === 'auth-needed') {
+        updateDriveSyncUI('Sign-in required · Check OAuth Client ID');
+        showToast('Google sign-in was cancelled or blocked');
+      } else {
+        updateDriveSyncUI('Sync failed · Try again');
+        showToast('Could not sync with Google Drive');
+      }
+    });
     document.getElementById('restoreBtn').addEventListener('click',()=>document.getElementById('restoreFile').click());
     document.getElementById('restoreFile').addEventListener('change',async e=>{const file=e.target.files[0];if(!file)return;try{await restoreBackup(file)}finally{e.target.value=''}});
     ['typeFilter','walletFilter','dateFrom','dateTo'].forEach(id=>document.getElementById(id).addEventListener('change',()=>{renderSummary();renderActivity()}));
@@ -1198,7 +1243,8 @@
     document.querySelectorAll('details.settings-group').forEach(d=>animateDetails(d,'.settings-panel'));
 
     applyPalette();applyTheme(preferredTheme());applyWaveMode(waveMode,false);render();
-    syncDriveProfileOnLaunch();
+    updateDriveSyncUI();
+    syncDriveProfileOnLaunch().then(() => updateDriveSyncUI());
     splashTimer=setTimeout(dismissSplash,reducedMotion()?0:520);
     window.addEventListener('load',()=>setTimeout(dismissSplash,reducedMotion()?0:320),{once:true});
 
